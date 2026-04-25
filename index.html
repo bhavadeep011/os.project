@@ -1,0 +1,490 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>Energy-Efficient CPU Scheduler</title>
+<link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Exo+2:wght@300;600;800&display=swap" rel="stylesheet"/>
+<style>
+  :root {
+    --bg:        #060a10;
+    --panel:     #0c1220;
+    --border:    #1a2d4a;
+    --accent:    #00e5ff;
+    --green:     #00ff88;
+    --orange:    #ff9500;
+    --red:       #ff3d57;
+    --text:      #cde4f5;
+    --muted:     #4a6a8a;
+    --low-freq:  #00ff88;
+    --high-freq: #ff9500;
+    --idle:      #2a3a50;
+  }
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    font-family: 'Exo 2', sans-serif;
+    color: var(--text);
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+  body::before {
+    content: '';
+    position: fixed; inset: 0;
+    background-image:
+      linear-gradient(rgba(0,229,255,0.03) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(0,229,255,0.03) 1px, transparent 1px);
+    background-size: 40px 40px;
+    pointer-events: none; z-index: 0;
+  }
+  .wrapper { position: relative; z-index: 1; max-width: 1100px; margin: 0 auto; padding: 24px 16px; }
+
+  header { text-align: center; padding: 36px 0 28px; animation: fadeDown 0.6s ease both; }
+  .header-badge {
+    display: inline-flex; align-items: center; gap: 8px;
+    background: rgba(0,229,255,0.07); border: 1px solid rgba(0,229,255,0.25);
+    border-radius: 20px; padding: 4px 16px;
+    font-family: 'Share Tech Mono', monospace; font-size: 11px;
+    color: var(--accent); letter-spacing: 2px; margin-bottom: 16px;
+  }
+  .pulse-dot { width:7px; height:7px; border-radius:50%; background:var(--green); box-shadow:0 0 8px var(--green); animation:pulse 1.6s infinite; }
+  h1 {
+    font-family: 'Exo 2', sans-serif; font-size: clamp(22px,4vw,36px);
+    font-weight: 800; letter-spacing: -0.5px;
+    background: linear-gradient(120deg, var(--accent), var(--green));
+    -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text;
+  }
+  header p { color: var(--muted); font-size: 13px; margin-top: 8px; font-weight: 300; letter-spacing: 0.5px; }
+
+  /* API status indicator */
+  .api-status {
+    display: inline-flex; align-items: center; gap: 7px;
+    font-family: 'Share Tech Mono', monospace; font-size: 11px;
+    padding: 5px 14px; border-radius: 20px; margin-top: 10px;
+    border: 1px solid var(--border); background: var(--panel);
+    transition: all 0.3s;
+  }
+  .api-dot { width:8px; height:8px; border-radius:50%; flex-shrink:0; }
+  .api-status.connected    { border-color: rgba(0,255,136,0.4); color: var(--green); }
+  .api-status.connected .api-dot    { background: var(--green); box-shadow: 0 0 8px var(--green); }
+  .api-status.disconnected { border-color: rgba(255,61,87,0.4);  color: var(--red); }
+  .api-status.disconnected .api-dot { background: var(--red); }
+  .api-status.checking     { border-color: rgba(0,229,255,0.3);  color: var(--accent); }
+  .api-status.checking .api-dot     { background: var(--accent); animation: pulse 0.8s infinite; }
+
+  .dvfs-bar {
+    display: flex; align-items: center; justify-content: center;
+    gap: 24px; flex-wrap: wrap;
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 10px; padding: 10px 24px; margin-bottom: 24px;
+    font-family: 'Share Tech Mono', monospace; font-size: 12px;
+    animation: fadeUp 0.6s 0.2s ease both;
+  }
+  .dvfs-item { display: flex; align-items: center; gap: 7px; }
+  .dvfs-dot  { width:10px; height:10px; border-radius:2px; flex-shrink:0; }
+
+  .grid { display: grid; grid-template-columns: 340px 1fr; gap: 20px; animation: fadeUp 0.6s 0.3s ease both; }
+  @media (max-width:780px) { .grid { grid-template-columns: 1fr; } }
+
+  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 22px; }
+  .panel-title {
+    font-family: 'Share Tech Mono', monospace; font-size: 11px;
+    letter-spacing: 2px; color: var(--accent); text-transform: uppercase;
+    margin-bottom: 18px; display: flex; align-items: center; gap: 8px;
+  }
+  .panel-title::before { content:''; display:inline-block; width:3px; height:14px; background:var(--accent); border-radius:2px; }
+
+  .form-row { margin-bottom: 14px; }
+  label { display:block; font-size:11px; font-family:'Share Tech Mono',monospace; color:var(--muted); letter-spacing:1px; margin-bottom:6px; }
+  input[type="number"] {
+    width: 100%; background: rgba(0,229,255,0.04); border: 1px solid var(--border);
+    border-radius: 8px; color: var(--text); font-family: 'Share Tech Mono', monospace;
+    font-size: 14px; padding: 10px 14px; outline: none;
+    transition: border-color 0.2s, box-shadow 0.2s;
+  }
+  input[type="number"]:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(0,229,255,0.12); }
+  input[type="number"]::-webkit-inner-spin-button { opacity: 0.3; }
+
+  .btn { width:100%; padding:11px; border:none; border-radius:8px; font-family:'Exo 2',sans-serif; font-size:13px; font-weight:600; cursor:pointer; transition:all 0.18s; letter-spacing:0.5px; }
+  .btn-add    { background:linear-gradient(135deg,#0a3a4a,#0a4a3a); border:1px solid rgba(0,229,255,0.3); color:var(--accent); margin-bottom:10px; }
+  .btn-add:hover { background:linear-gradient(135deg,#0d4a5e,#0d5a4a); transform:translateY(-1px); box-shadow:0 4px 16px rgba(0,229,255,0.15); }
+  .btn-run    { background:linear-gradient(135deg,var(--accent),var(--green)); color:#060a10; font-weight:800; }
+  .btn-run:hover { transform:translateY(-1px); box-shadow:0 6px 20px rgba(0,229,255,0.35); }
+  .btn-run:disabled { opacity:0.4; cursor:not-allowed; transform:none; }
+  .btn-clear  { background:transparent; border:1px solid var(--border); color:var(--muted); margin-top:8px; }
+  .btn-clear:hover { border-color:var(--red); color:var(--red); }
+  .btn-sample { background:rgba(255,149,0,0.08); border:1px solid rgba(255,149,0,0.3); color:var(--orange); margin-bottom:10px; }
+  .btn-sample:hover { background:rgba(255,149,0,0.14); transform:translateY(-1px); }
+
+  .process-queue { margin-top: 18px; }
+  .queue-label   { font-family:'Share Tech Mono',monospace; font-size:10px; letter-spacing:1.5px; color:var(--muted); margin-bottom:10px; }
+  .process-item  {
+    display:flex; align-items:center; justify-content:space-between;
+    background:rgba(0,229,255,0.04); border:1px solid var(--border);
+    border-radius:8px; padding:9px 14px; margin-bottom:6px;
+    font-family:'Share Tech Mono',monospace; font-size:12px;
+    animation: slideIn 0.25s ease both;
+  }
+  .p-id     { color:var(--accent); font-weight:700; font-size:13px; }
+  .p-meta   { color:var(--muted); }
+  .p-remove { background:none; border:none; color:var(--muted); cursor:pointer; font-size:15px; line-height:1; transition:color 0.15s; }
+  .p-remove:hover { color:var(--red); }
+  .queue-empty { text-align:center; color:var(--muted); font-family:'Share Tech Mono',monospace; font-size:11px; padding:18px 0; border:1px dashed var(--border); border-radius:8px; }
+
+  .right-col { display:flex; flex-direction:column; gap:18px; }
+
+  .gantt-wrap  { overflow-x:auto; padding-bottom:6px; }
+  .gantt-track { display:flex; align-items:stretch; min-height:52px; min-width:300px; background:rgba(0,0,0,0.3); border-radius:8px; overflow:hidden; border:1px solid var(--border); }
+  .gantt-block {
+    display:flex; flex-direction:column; justify-content:center; align-items:center;
+    font-family:'Share Tech Mono',monospace; font-size:11px; font-weight:700;
+    padding:4px 2px; min-width:36px; position:relative;
+    transition:filter 0.2s; cursor:default;
+  }
+  .gantt-block:hover { filter:brightness(1.25); z-index:2; }
+  .gantt-block .g-pid  { font-size:12px; }
+  .gantt-block .g-freq { font-size:9px; opacity:0.8; }
+  .gantt-block.low-freq  { background:rgba(0,255,136,0.2);  border-right:1px solid rgba(0,255,136,0.1);  color:var(--low-freq); }
+  .gantt-block.high-freq { background:rgba(255,149,0,0.2);  border-right:1px solid rgba(255,149,0,0.1);  color:var(--high-freq); }
+  .gantt-block.idle-blk  { background:var(--idle);            border-right:1px solid rgba(255,255,255,0.05); color:var(--muted); }
+
+  .stats-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; }
+  @media (max-width:500px) { .stats-grid { grid-template-columns:1fr 1fr; } }
+  .stat-card { background:rgba(0,0,0,0.3); border:1px solid var(--border); border-radius:10px; padding:14px; text-align:center; transition:border-color 0.2s; }
+  .stat-card:hover { border-color:rgba(0,229,255,0.25); }
+  .stat-val  { font-family:'Share Tech Mono',monospace; font-size:22px; font-weight:700; line-height:1.2; }
+  .stat-lbl  { font-size:10px; color:var(--muted); letter-spacing:0.8px; margin-top:4px; font-family:'Share Tech Mono',monospace; }
+
+  .table-wrap { overflow-x:auto; }
+  table { width:100%; border-collapse:collapse; font-family:'Share Tech Mono',monospace; font-size:12px; }
+  thead tr { border-bottom:1px solid var(--border); }
+  th { color:var(--muted); font-weight:400; letter-spacing:1px; font-size:10px; padding:8px 12px; text-align:left; text-transform:uppercase; }
+  td { padding:10px 12px; border-bottom:1px solid rgba(26,45,74,0.5); }
+  tbody tr:hover td { background:rgba(0,229,255,0.03); }
+  .freq-badge { display:inline-flex; align-items:center; gap:5px; padding:2px 8px; border-radius:4px; font-size:10px; font-weight:700; }
+  .freq-low  { background:rgba(0,255,136,0.12); color:var(--low-freq); }
+  .freq-high { background:rgba(255,149,0,0.12);  color:var(--high-freq); }
+
+  .energy-bar-wrap { display:flex; flex-direction:column; gap:8px; }
+  .ebar-row   { display:flex; align-items:center; gap:10px; }
+  .ebar-label { font-family:'Share Tech Mono',monospace; font-size:11px; color:var(--accent); width:28px; flex-shrink:0; }
+  .ebar-track { flex:1; height:22px; background:rgba(0,0,0,0.4); border-radius:5px; overflow:hidden; border:1px solid var(--border); }
+  .ebar-fill  { height:100%; border-radius:4px; display:flex; align-items:center; padding-left:8px; font-family:'Share Tech Mono',monospace; font-size:10px; font-weight:700; transition:width 0.8s cubic-bezier(0.25,1,0.5,1); white-space:nowrap; }
+
+  .placeholder { display:flex; flex-direction:column; align-items:center; justify-content:center; min-height:180px; gap:12px; color:var(--muted); font-family:'Share Tech Mono',monospace; font-size:12px; border:1px dashed var(--border); border-radius:12px; text-align:center; padding:24px; }
+  .placeholder svg { opacity:0.3; }
+
+  /* Loading spinner */
+  .spinner { display:inline-block; width:18px; height:18px; border:2px solid rgba(0,229,255,0.2); border-top-color:var(--accent); border-radius:50%; animation:spin 0.7s linear infinite; vertical-align:middle; margin-right:8px; }
+
+  @keyframes fadeDown { from{opacity:0;transform:translateY(-16px)} to{opacity:1;transform:none} }
+  @keyframes fadeUp   { from{opacity:0;transform:translateY(14px)}  to{opacity:1;transform:none} }
+  @keyframes slideIn  { from{opacity:0;transform:translateX(-10px)} to{opacity:1;transform:none} }
+  @keyframes pulse    { 0%,100%{box-shadow:0 0 5px var(--green)} 50%{box-shadow:0 0 14px var(--green)} }
+  @keyframes glow     { 0%,100%{text-shadow:0 0 8px var(--accent)} 50%{text-shadow:0 0 22px var(--accent)} }
+  @keyframes spin     { to{transform:rotate(360deg)} }
+  .glow { animation:glow 2.5s infinite; }
+</style>
+</head>
+<body>
+<div class="wrapper">
+
+  <!-- Header -->
+  <header>
+    <div class="header-badge"><span class="pulse-dot"></span> DVFS · SJF · SLEEP STATES</div>
+    <h1>Energy-Efficient CPU Scheduler</h1>
+    <p>Shortest Job First · Dynamic Voltage &amp; Frequency Scaling · Optimised for Mobile &amp; Embedded Systems</p>
+    <div class="api-status checking" id="api-status">
+      <span class="api-dot"></span>
+      <span id="api-status-text">Connecting to Python backend…</span>
+    </div>
+  </header>
+
+  <!-- DVFS Legend -->
+  <div class="dvfs-bar">
+    <span style="color:var(--muted);font-size:11px;letter-spacing:1px">FREQ LEVELS:</span>
+    <div class="dvfs-item"><div class="dvfs-dot" style="background:var(--low-freq)"></div><span style="color:var(--low-freq)">1.0 GHz — LOW POWER (1.00 unit/tick)</span></div>
+    <div class="dvfs-item"><div class="dvfs-dot" style="background:var(--high-freq)"></div><span style="color:var(--high-freq)">2.0 GHz — HIGH POWER (4.00 units/tick)</span></div>
+    <div class="dvfs-item"><div class="dvfs-dot" style="background:var(--idle)"></div><span style="color:var(--muted)">IDLE — Sleep State (0.10 units/tick)</span></div>
+  </div>
+
+  <div class="grid">
+    <!-- LEFT: Input -->
+    <div class="panel">
+      <div class="panel-title">Add Process</div>
+      <div class="form-row">
+        <label>ARRIVAL TIME</label>
+        <input type="number" id="inp-at" min="0" value="0"/>
+      </div>
+      <div class="form-row">
+        <label>BURST TIME</label>
+        <input type="number" id="inp-bt" min="1" value="5"/>
+      </div>
+      <button class="btn btn-add"    onclick="addProcess()">＋  Add Process</button>
+      <button class="btn btn-sample" onclick="loadSample()">↓  Load Sample Data</button>
+      <button class="btn btn-run"    id="btn-run" onclick="runScheduler()">▶  Run Scheduler</button>
+      <button class="btn btn-clear"  onclick="clearAll()">✕  Clear All</button>
+
+      <div class="process-queue">
+        <div class="queue-label">PROCESS QUEUE — <span id="q-count">0</span> PROCESS(ES)</div>
+        <div id="queue-list"><div class="queue-empty">No processes added yet.</div></div>
+      </div>
+    </div>
+
+    <!-- RIGHT: Output -->
+    <div class="right-col">
+      <div class="panel">
+        <div class="panel-title">Simulation Results</div>
+        <div id="output-area">
+          <div class="placeholder">
+            <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2">
+              <rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>
+            </svg>
+            <span>Add processes and click<br/><strong style="color:var(--accent)">Run Scheduler</strong> to see results.</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+// ── Config ────────────────────────────────────
+const API_BASE = 'http://127.0.0.1:5000';
+
+// ── State ─────────────────────────────────────
+let processList = [];
+let pidCounter  = 1;
+
+// ── Check backend health on load ──────────────
+async function checkBackend() {
+  const el   = document.getElementById('api-status');
+  const text = document.getElementById('api-status-text');
+  try {
+    const res = await fetch(`${API_BASE}/`, { method: 'HEAD', signal: AbortSignal.timeout(2500) });
+    if (res.ok || res.status === 200 || res.status === 405) {
+      el.className   = 'api-status connected';
+      text.textContent = 'Python backend connected · http://127.0.0.1:5000';
+    } else throw new Error();
+  } catch {
+    el.className   = 'api-status disconnected';
+    text.textContent = 'Backend offline — run: python app.py';
+  }
+}
+checkBackend();
+
+// ── Add process ───────────────────────────────
+function addProcess() {
+  const at = parseInt(document.getElementById('inp-at').value);
+  const bt = parseInt(document.getElementById('inp-bt').value);
+  if (isNaN(at) || isNaN(bt) || bt < 1 || at < 0) { flash("Enter valid numbers (AT ≥ 0, BT ≥ 1)", "error"); return; }
+  processList.push({ pid: pidCounter++, arrival: at, burst: bt });
+  renderQueue();
+  document.getElementById('inp-at').value = at + bt + 1;
+  document.getElementById('inp-bt').value = '';
+  document.getElementById('inp-bt').focus();
+}
+
+function loadSample() {
+  processList = []; pidCounter = 1;
+  [[0,4],[1,9],[2,3],[4,7],[5,2],[6,6]].forEach(([at,bt]) =>
+    processList.push({ pid: pidCounter++, arrival: at, burst: bt }));
+  renderQueue();
+  flash("Sample data loaded — 6 processes ready.", "ok");
+}
+
+function removeProcess(pid) {
+  processList = processList.filter(p => p.pid !== pid);
+  renderQueue();
+}
+
+function clearAll() {
+  processList = []; pidCounter = 1;
+  renderQueue();
+  document.getElementById('output-area').innerHTML = `
+    <div class="placeholder">
+      <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2">
+        <rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>
+      </svg>
+      <span>Add processes and click<br/><strong style="color:var(--accent)">Run Scheduler</strong> to see results.</span>
+    </div>`;
+}
+
+function renderQueue() {
+  document.getElementById('q-count').textContent = processList.length;
+  const el = document.getElementById('queue-list');
+  if (!processList.length) { el.innerHTML = '<div class="queue-empty">No processes added yet.</div>'; return; }
+  el.innerHTML = processList.map(p => `
+    <div class="process-item">
+      <span class="p-id">P${p.pid}</span>
+      <span class="p-meta">AT:${p.arrival} &nbsp; BT:${p.burst}</span>
+      <button class="p-remove" onclick="removeProcess(${p.pid})">×</button>
+    </div>`).join('');
+}
+
+// ── Call Python backend /schedule ─────────────
+async function runScheduler() {
+  if (!processList.length) { flash("Add at least one process first.", "error"); return; }
+
+  const btn = document.getElementById('btn-run');
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner"></span> Running…';
+  document.getElementById('output-area').innerHTML =
+    `<div class="placeholder"><span class="spinner"></span><span>Calling Python backend…</span></div>`;
+
+  try {
+    const res = await fetch(`${API_BASE}/schedule`, {
+      method:  'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body:    JSON.stringify({ processes: processList })
+    });
+
+    if (!res.ok) {
+      const err = await res.json();
+      throw new Error(err.error || `HTTP ${res.status}`);
+    }
+
+    const data = await res.json();
+    renderResults(data);
+
+    // Mark backend as connected after successful call
+    document.getElementById('api-status').className = 'api-status connected';
+    document.getElementById('api-status-text').textContent = 'Python backend connected · http://127.0.0.1:5000';
+
+  } catch (err) {
+    document.getElementById('api-status').className = 'api-status disconnected';
+    document.getElementById('api-status-text').textContent = 'Backend offline — run: python app.py';
+    document.getElementById('output-area').innerHTML = `
+      <div class="placeholder" style="border-color:rgba(255,61,87,0.3)">
+        <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="#ff3d57" stroke-width="1.5">
+          <circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>
+        </svg>
+        <span style="color:var(--red)">Cannot reach backend.<br/>
+        Make sure <strong>app.py</strong> is running:<br/><br/>
+        <code style="background:#0c1220;padding:4px 10px;border-radius:4px;font-size:11px">python app.py</code></span>
+      </div>`;
+    flash(`Error: ${err.message}`, "error");
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = '▶  Run Scheduler';
+  }
+}
+
+// ── Render results from backend response ──────
+function renderResults({ gantt, results, total_energy, avg_wt, avg_tat }) {
+  const maxEnergy = Math.max(...results.map(r => r.energy), 1);
+  const totalTime = gantt.length ? gantt[gantt.length - 1].end : 1;
+
+  // Gantt blocks
+  const ganttHTML = gantt.map(b => {
+    const w = Math.max(((b.end - b.start) / totalTime) * 100, 3);
+    const cls = b.freq === 'idle' ? 'idle-blk' : b.freq === 'high' ? 'high-freq' : 'low-freq';
+    const freqLabel = b.freq === 'idle' ? '' : b.freq === 'high' ? '2G' : '1G';
+    return `<div class="gantt-block ${cls}" style="flex:${w}" title="${b.pid} [${b.start}→${b.end}]">
+      <span class="g-pid">${b.pid}</span>
+      <span class="g-freq">${freqLabel}</span>
+    </div>`;
+  }).join('');
+
+  // Time ticks
+  const step = Math.max(1, Math.ceil(totalTime / 12));
+  let ticks = '';
+  for (let t = 0; t <= totalTime; t += step) {
+    ticks += `<div style="position:absolute;left:${(t/totalTime)*100}%;font-family:'Share Tech Mono',monospace;font-size:10px;color:var(--muted)">${t}</div>`;
+  }
+
+  // Table rows
+  const tableRows = results.map(r => {
+    const orig = processList.find(p => p.pid === r.pid);
+    const freqClass = r.freq === 'high' ? 'freq-high' : 'freq-low';
+    const freqLabel = r.freq === 'high' ? '2.0 GHz' : '1.0 GHz';
+    return `<tr>
+      <td style="color:var(--accent);font-weight:700">P${r.pid}</td>
+      <td>${orig ? orig.arrival : '-'}</td>
+      <td>${orig ? orig.burst : '-'}</td>
+      <td>${r.ct}</td>
+      <td>${Math.max(r.wt, 0)}</td>
+      <td>${r.tat}</td>
+      <td><span class="freq-badge ${freqClass}">${freqLabel}</span></td>
+      <td style="color:var(--orange)">${r.energy.toFixed(2)}</td>
+    </tr>`;
+  }).join('');
+
+  // Energy bars
+  const energyBars = results.map(r => {
+    const pct = (r.energy / maxEnergy) * 100;
+    const color = r.freq === 'high'
+      ? 'linear-gradient(90deg,#ff9500,#ff6b00)'
+      : 'linear-gradient(90deg,#00ff88,#00cc66)';
+    return `<div class="ebar-row">
+      <span class="ebar-label">P${r.pid}</span>
+      <div class="ebar-track">
+        <div class="ebar-fill" style="width:${pct}%;background:${color};color:#060a10">${r.energy.toFixed(1)}</div>
+      </div>
+    </div>`;
+  }).join('');
+
+  document.getElementById('output-area').innerHTML = `
+    <div class="stats-grid" style="margin-bottom:18px">
+      <div class="stat-card">
+        <div class="stat-val glow" style="color:var(--accent)">${total_energy.toFixed(2)}</div>
+        <div class="stat-lbl">TOTAL ENERGY (units)</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-val" style="color:var(--green)">${avg_wt.toFixed(2)}</div>
+        <div class="stat-lbl">AVG WAITING TIME</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-val" style="color:var(--orange)">${avg_tat.toFixed(2)}</div>
+        <div class="stat-lbl">AVG TURNAROUND</div>
+      </div>
+    </div>
+
+    <div style="margin-bottom:18px">
+      <div class="panel-title" style="margin-bottom:10px">Execution Timeline (Gantt Chart)</div>
+      <div class="gantt-wrap">
+        <div class="gantt-track">${ganttHTML}</div>
+        <div style="position:relative;height:18px;min-width:300px">${ticks}</div>
+      </div>
+    </div>
+
+    <div style="margin-bottom:18px">
+      <div class="panel-title" style="margin-bottom:10px">Energy per Process</div>
+      <div class="energy-bar-wrap">${energyBars}</div>
+    </div>
+
+    <div>
+      <div class="panel-title" style="margin-bottom:10px">Process Details</div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr>
+            <th>PID</th><th>Arrival</th><th>Burst</th>
+            <th>Completion</th><th>Wait</th><th>TAT</th>
+            <th>Freq Used</th><th>Energy</th>
+          </tr></thead>
+          <tbody>${tableRows}</tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+// ── Flash toast ───────────────────────────────
+function flash(msg, type) {
+  const col = type === 'error' ? 'var(--red)' : 'var(--green)';
+  const el  = document.createElement('div');
+  el.style.cssText = `position:fixed;bottom:24px;left:50%;transform:translateX(-50%);
+    background:#0c1220;border:1px solid ${col};color:${col};
+    font-family:'Share Tech Mono',monospace;font-size:12px;
+    padding:10px 22px;border-radius:8px;z-index:999;
+    box-shadow:0 4px 20px rgba(0,0,0,0.5)`;
+  el.textContent = msg;
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 2800);
+}
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && ['inp-at','inp-bt'].includes(e.target.id)) addProcess();
+});
+</script>
+</body>
+</html>
